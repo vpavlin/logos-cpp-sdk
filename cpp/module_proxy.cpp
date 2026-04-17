@@ -1,6 +1,10 @@
 #include "module_proxy.h"
 #include "logos_provider_object.h"
+#include "logos_types.h"
 #include <QDebug>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 
 ModuleProxy::ModuleProxy(LogosProviderObject* provider, QObject* parent)
     : QObject(parent)
@@ -54,7 +58,26 @@ QVariant ModuleProxy::callRemoteMethod(const QString& authToken, const QString& 
     }
 
     qDebug() << "ModuleProxy: callRemoteMethod" << methodName << "args:" << args;
-    return m_provider->callMethod(methodName, args);
+    QVariant result = m_provider->callMethod(methodName, args);
+
+    qDebug() << "ModuleProxy: result type:" << result.typeName()
+             << "valid:" << result.isValid()
+             << "canConvert<LogosResult>:" << result.canConvert<LogosResult>();
+
+    // Convert LogosResult to JSON QString for QRemoteObjects wire serialization.
+    // Dynamic replicas only reliably transfer basic types (QString, int, bool).
+    if (result.canConvert<LogosResult>()) {
+        LogosResult lr = result.value<LogosResult>();
+        QJsonObject obj;
+        obj["success"] = lr.success;
+        obj["value"]   = QJsonValue::fromVariant(lr.value);
+        obj["error"]   = QJsonValue::fromVariant(lr.error);
+        QString json = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        qDebug() << "ModuleProxy: converted LogosResult to JSON:" << json;
+        return QVariant(json);
+    }
+
+    return result;
 }
 
 bool ModuleProxy::informModuleToken(const QString& authToken, const QString& moduleName, const QString& token)
