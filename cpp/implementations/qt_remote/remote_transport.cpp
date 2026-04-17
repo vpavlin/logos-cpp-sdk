@@ -52,6 +52,21 @@ public:
     ~RemoteLogosObject() override {
         qDebug() << "[LogosObject] Destroying RemoteLogosObject" << reinterpret_cast<quintptr>(m_replica);
         delete m_helper;
+        // Release the replica via deleteLater so QRemoteObjectNode's
+        // destroyed-signal wiring gets to deregister us from its internal
+        // name→replica map. Without this, every invokeRemoteMethod leaks
+        // a QRemoteObjectDynamicReplica on the node; the accumulated
+        // entries collide when a later acquireDynamic for the same name
+        // walks the map, and QRemoteObjectNodePrivate::setReplicaImplementation
+        // ends up dereferencing a stale vtable pointer (reported as a
+        // SIGSEGV with PC=0x50000 deep inside Qt's setReplicaImplementation).
+        // deleteLater rather than raw delete because we're usually running
+        // from inside a QRemoteObjects-driven callback; immediate delete
+        // during the node's own dispatch can re-enter and fault.
+        if (m_replica) {
+            m_replica->deleteLater();
+            m_replica = nullptr;
+        }
     }
 
     QVariant callMethod(const QString& authToken,
@@ -364,7 +379,11 @@ LogosObject* RemoteTransportConnection::requestObject(const QString& objectName,
 
     if (!replica->waitForSource(timeoutMs)) {
         qWarning() << "RemoteTransportConnection: Timeout waiting for replica:" << objectName;
-        delete replica;
+        // deleteLater, not delete — see RemoteLogosObject dtor for rationale.
+        // Raw-deleting a replica that the QRemoteObjectNode still tracks
+        // leaves a dangling entry in the node's name→replica map and
+        // corrupts future acquireDynamic calls for the same name.
+        replica->deleteLater();
         return nullptr;
     }
 
