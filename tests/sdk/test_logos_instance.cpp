@@ -53,3 +53,64 @@ TEST_F(LogosInstanceTest, RegistryUrlFormat)
     QString url = LogosInstance::id("my_module");
     EXPECT_EQ(url, "local:logos_my_module_abc123def456");
 }
+
+// Long module names would otherwise produce socket paths longer than the
+// macOS/BSD sockaddr_un 104-byte limit. The function must hash-truncate the
+// name to a bounded length while staying deterministic across processes.
+TEST_F(LogosInstanceTest, RegistryUrlTruncatesLongModuleNames)
+{
+    qputenv("LOGOS_INSTANCE_ID", "abc123def456");
+    const QString longName =
+        "liblogos_execution_zone_wallet_module_with_extra_suffix";
+    QString url = LogosInstance::id(longName);
+
+    ASSERT_TRUE(url.startsWith("local:"));
+    const QString socketName = url.mid(QString("local:").size());
+    // Bounded length so $TMPDIR/<socketName> fits inside 104 bytes on macOS.
+    EXPECT_LE(socketName.toUtf8().size(), 40);
+    // Still routable end-to-end: another call with the same name yields the
+    // same URL, so provider and consumer stay in sync.
+    EXPECT_EQ(url, LogosInstance::id(longName));
+    // Different long names produce different URLs (collision-resistant).
+    EXPECT_NE(url, LogosInstance::id(longName + "_different"));
+}
+
+TEST_F(LogosInstanceTest, RegistryUrlTruncatesLongInstanceId)
+{
+    const QByteArray longInstanceId =
+        "instance_id_with_extra_suffix_that_is_deliberately_long_for_socket_names";
+    const QString longName =
+        "liblogos_execution_zone_wallet_module_with_extra_suffix";
+
+    qputenv("LOGOS_INSTANCE_ID", longInstanceId);
+    const QString url = LogosInstance::id(longName);
+
+    ASSERT_TRUE(url.startsWith("local:"));
+    const QString socketName = url.mid(QString("local:").size());
+    // Bounded length so $TMPDIR/<socketName> fits inside 104 bytes on macOS.
+    EXPECT_LE(socketName.toUtf8().size(), 40);
+    // Respecting an existing env var must still yield a stable, deterministic
+    // socket name for the same module/id pair.
+    EXPECT_EQ(url, LogosInstance::id(longName));
+
+    qputenv(
+        "LOGOS_INSTANCE_ID",
+        "instance_id_with_extra_suffix_that_is_deliberately_long_for_socket_names_changed");
+    // A different long instance ID should map to a different socket name.
+    EXPECT_NE(url, LogosInstance::id(longName));
+}
+
+TEST_F(LogosInstanceTest, RegistryUrlTruncatesByUtf8Bytes)
+{
+    qputenv("LOGOS_INSTANCE_ID", "abc123def456");
+    const QString unicodeLongName = QString::fromUtf8(
+        "模块_пример_モジュール_الوحدة_가나다라마바사아자차카타파하");
+
+    const QString url = LogosInstance::id(unicodeLongName);
+    ASSERT_TRUE(url.startsWith("local:"));
+    const QString socketName = url.mid(QString("local:").size());
+
+    // UTF-8 byte length, not UTF-16 code units, must stay under the cap.
+    EXPECT_LE(socketName.toUtf8().size(), 40);
+    EXPECT_EQ(url, LogosInstance::id(unicodeLongName));
+}
